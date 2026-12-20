@@ -5,10 +5,10 @@ Live x402 and MPP agent payment analytics on Stellar, paired with an on-chain So
 Standard block explorers cannot separate x402/MPP agent transfers from regular USDC or XLM transfers, and giving autonomous agents unrestricted wallets creates budget risk. Unlike standalone agent registries or basic x402 paywalls, Pulra **measures real agent payment traffic and enforces hard spending limits on-chain** in one closed-loop app.
 
 **Live App:** [https://pulra.vercel.app/](https://pulra.vercel.app/)  
-**Demo Video:** [ADD_60S_DEMO_VIDEO_LINK_OR_DELETE_LINE]  
 **Testnet Guard Contract:** [`CCML3DSGHDUN72V3LTFX57B4KNYZKQQZQNSWFPO6BRL62RSKYW4O3DH2`](https://stellar.expert/explorer/testnet/contract/CCML3DSGHDUN72V3LTFX57B4KNYZKQQZQNSWFPO6BRL62RSKYW4O3DH2)
 
-> ![Pulra Screenshot](./docs/screenshot.png) *(replace with a real screenshot or short GIF of Live Payments + Agent Sandbox)*
+![Pulra Live Payments](./docs/payments.png)
+![Pulra Agent Sandbox](./docs/sandbox.png)
 
 ## Who It's For
 
@@ -26,8 +26,8 @@ Standard block explorers cannot separate x402/MPP agent transfers from regular U
 | Native XLM SAC | `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC` |
 | Deploy Tx | [`ca686ab1...c1235`](https://stellar.expert/explorer/testnet/tx/ca686ab17377d26eb41ee4d3addeae637fe95c39617f4fb7db1a654d64ac1235) |
 | Init Tx | [`4eaba6dd...22a2a`](https://stellar.expert/explorer/testnet/tx/4eaba6ddb5e7782670dd63f15fca0f453c65a1e980570a40782d19625a822a2a) |
-| Sample **Settled** Payment Tx | `[PASTE_SETTLED_TX_HASH]` |
-| Sample **Blocked** Overspend Tx | `[PASTE_BLOCKED_TX_HASH]` |
+| Sample **Settled** Payment Tx | [`7960bcdaac4250d5267e1c38727af8b6294abc2bfb75ee8795492c3c3f49bd94`](https://stellar.expert/explorer/testnet/tx/7960bcdaac4250d5267e1c38727af8b6294abc2bfb75ee8795492c3c3f49bd94) |
+| Sample **Blocked** Overspend Tx | [`4ca47beccf2ed8dacb3375d8a6a86c978156ece40b6a28d0e6efd4cdc13a45`](https://stellar.expert/explorer/testnet/tx/4ca47beccf2ed8dacb3375d8a6a86c978156ece40b6a28d0e6efd4cdc13a45) |
 
 ### Observed Live Data (as of Dec 20, 2026)
 - **Testnet (last 150 txs/rail window):** **80** clean payments (22 XLM dust spam filtered), **46** tracked agents (**21** Smart Accounts), **128 XLM + 11.0565 USDC** across Dec 18–20, 2026, including live `Pulra Guard Sandbox` settlements.
