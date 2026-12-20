@@ -270,3 +270,6 @@ impl PulraAgentGuard {
             .expect("contract not initialized")
     }
 }
+
+#[cfg(test)]
+mod test;
