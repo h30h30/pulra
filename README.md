@@ -7,7 +7,14 @@ Standard block explorers cannot separate x402/MPP agent transfers from regular U
 **Live App:** [https://pulra.vercel.app/](https://pulra.vercel.app/)  
 **Testnet Guard Contract:** [`CCML3DSGHDUN72V3LTFX57B4KNYZKQQZQNSWFPO6BRL62RSKYW4O3DH2`](https://stellar.expert/explorer/testnet/contract/CCML3DSGHDUN72V3LTFX57B4KNYZKQQZQNSWFPO6BRL62RSKYW4O3DH2)
 
+**Live Payments Dashboard (Mainnet)**
+
 ![Pulra Live Payments](./docs/payments.png)
+
+<br />
+
+**Guarded Agent Payment Sandbox (HTTP 402 + Soroban Testnet)**
+
 ![Pulra Agent Sandbox](./docs/sandbox.png)
 
 ## Who It's For
@@ -31,7 +38,7 @@ Standard block explorers cannot separate x402/MPP agent transfers from regular U
 
 ### Observed Live Data (as of Dec 20, 2026)
 - **Testnet (last 150 txs/rail window):** **80** clean payments (22 XLM dust spam filtered), **46** tracked agents (**21** Smart Accounts), **128 XLM + 11.0565 USDC** across Dec 18–20, 2026, including live `Pulra Guard Sandbox` settlements.
-- **Mainnet (last 60 txs/rail window):** `[INSERT_MAINNET_CLEAN_COUNT]` clean payments across 4 tracked rails (numbers update live from Horizon on every refresh).
+- **Mainnet (last 60 txs/rail window):** **109** clean payments (73 XLM dust spam filtered), **10** tracked agents (**0** Smart Accounts), **0.7861 USDC** across 4 tracked rails (`MPP Router`: 47, `Agent402`: 46, `Mercury Data`: 15, `Creit Tech`: 1; 188 scanned txs spanning Sep 14–Dec 20, 2026 — numbers update live from Horizon on every refresh).
 
 ## Core Modules
 
