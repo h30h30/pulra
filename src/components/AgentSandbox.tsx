@@ -1,8 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   Activity,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Bot,
   CheckCircle2,
   ExternalLink,
@@ -13,10 +16,16 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Terminal,
   Wallet,
 } from "lucide-react";
 import { EXPLORER_ACCOUNT_URLS, type StellarNetwork } from "@/lib/registry";
-import type { AgentRecordDTO, GlobalStatsDTO, SandboxService } from "@/lib/sandbox";
+import type {
+  AgentRecordDTO,
+  GlobalStatsDTO,
+  SandboxService,
+} from "@/lib/sandbox";
+import CopyButton from "./CopyButton";
 
 interface Props {
   onInspectAddress: (address: string, network: StellarNetwork) => void;
@@ -51,25 +60,103 @@ interface ExecutionLog {
   unlockedPayload: Record<string, unknown> | null;
 }
 
+type AgentSortKey = "name" | "usage" | "maxPerTx" | "totalSpent" | "txCount";
+type SortDir = "asc" | "desc";
+
 const STORAGE_KEY = "pulra_sandbox_agent_v1";
 
 const POLICY_PRESETS = [
-  { label: "Standard Guard", daily: "3", perTx: "2", hint: "Blocks 5 XLM call" },
-  { label: "Tight Daily Cap", daily: "1", perTx: "1", hint: "Hits 24h cap fast" },
-  { label: "High Allowance", daily: "25", perTx: "5", hint: "Allows all 3 APIs" },
+  {
+    label: "Standard Guard",
+    daily: "3",
+    perTx: "2",
+    hint: "Blocks 5 XLM call",
+  },
+  {
+    label: "Tight Daily Cap",
+    daily: "1",
+    perTx: "1",
+    hint: "Hits 24h cap fast",
+  },
+  {
+    label: "High Allowance",
+    daily: "25",
+    perTx: "5",
+    hint: "Allows all 3 APIs",
+  },
 ];
+
+// External store for localStorage so we avoid synchronous setState in useEffect
+const storageListeners = new Set<() => void>();
+
+function notifyStorageListeners() {
+  for (const l of storageListeners) l();
+}
+
+function subscribeStoredAgent(callback: () => void) {
+  storageListeners.add(callback);
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === STORAGE_KEY) callback();
+  };
+  window.addEventListener("storage", onStorage);
+  return () => {
+    storageListeners.delete(callback);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+function getStoredAgentRaw(): string | null {
+  try {
+    return localStorage.getItem(STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function getServerStoredAgentRaw(): string | null {
+  return null;
+}
 
 function shortAddr(addr: string) {
   if (addr.length <= 13) return addr;
   return `${addr.slice(0, 6)}...${addr.slice(-5)}`;
 }
 
-export default function AgentSandbox({ onInspectAddress }: Props) {
-  const [state, setState] = useState<SandboxStateResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+function SortIcon({ active, dir }: { active: boolean; dir: SortDir }) {
+  if (!active) return <ArrowUpDown className="h-3 w-3 opacity-45" />;
+  return dir === "asc" ? (
+    <ArrowUp className="h-3 w-3 text-sky-600 dark:text-sky-400" />
+  ) : (
+    <ArrowDown className="h-3 w-3 text-sky-600 dark:text-sky-400" />
+  );
+}
 
-  const [storedAgent, setStoredAgent] = useState<StoredAgent | null>(null);
+export default function AgentSandbox({ onInspectAddress }: Props) {
+  const storedRaw = useSyncExternalStore(
+    subscribeStoredAgent,
+    getStoredAgentRaw,
+    getServerStoredAgentRaw
+  );
+
+  const storedAgent = useMemo<StoredAgent | null>(() => {
+    if (!storedRaw) return null;
+    try {
+      const parsed = JSON.parse(storedRaw) as StoredAgent;
+      if (parsed?.address && parsed?.secretKey) return parsed;
+      return null;
+    } catch {
+      return null;
+    }
+  }, [storedRaw]);
+
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [chainState, setChainState] = useState<{
+    key: string;
+    data: SandboxStateResponse | null;
+    error: string | null;
+  }>({ key: "", data: null, error: null });
+
+  const [actionError, setActionError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [createStep, setCreateStep] = useState<string>("");
   const [agentName, setAgentName] = useState("Research Bot #1");
@@ -80,43 +167,62 @@ export default function AgentSandbox({ onInspectAddress }: Props) {
   const [runPhase, setRunPhase] = useState<string>("");
   const [logs, setLogs] = useState<ExecutionLog[]>([]);
 
-  const loadState = useCallback(async (agentAddress?: string | null) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const qs = agentAddress ? `?agent=${encodeURIComponent(agentAddress)}` : "";
-      const res = await fetch(`/api/sandbox/state${qs}`);
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Failed to load sandbox state");
-      setState(json as SandboxStateResponse);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unknown error");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const [sortKey, setSortKey] = useState<AgentSortKey>("totalSpent");
+  const [sortDir, setSortDir] = useState<SortDir>("desc");
+
+  const activeAddress = storedAgent?.address ?? "";
+  const stateKey = `${activeAddress}:${refreshTick}`;
 
   useEffect(() => {
-    let saved: StoredAgent | null = null;
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) saved = JSON.parse(raw) as StoredAgent;
-    } catch {
-      saved = null;
-    }
-    if (saved?.address && saved?.secretKey) {
-      setStoredAgent(saved);
-      loadState(saved.address);
-    } else {
-      loadState(null);
-    }
-  }, [loadState]);
+    let cancelled = false;
+    const qs = activeAddress
+      ? `?agent=${encodeURIComponent(activeAddress)}`
+      : "";
+
+    fetch(`/api/sandbox/state${qs}`)
+      .then(async (res) => {
+        const json = await res.json();
+        if (!res.ok)
+          throw new Error(json.error || "Failed to load sandbox state");
+        return json as SandboxStateResponse;
+      })
+      .then((json) => {
+        if (!cancelled) {
+          setChainState({ key: stateKey, data: json, error: null });
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setChainState((prev) => ({
+            key: stateKey,
+            data: prev.data,
+            error: err instanceof Error ? err.message : "Unknown error",
+          }));
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeAddress, stateKey]);
+
+  const state = chainState.data;
+  const loading = chainState.key !== stateKey;
+  const error =
+    actionError ?? (chainState.key === stateKey ? chainState.error : null);
+
+  function triggerSync() {
+    setActionError(null);
+    setRefreshTick((n) => n + 1);
+  }
 
   async function handleCreateAgent(e: React.FormEvent) {
     e.preventDefault();
     setCreating(true);
-    setError(null);
-    setCreateStep("Generating Testnet wallet, funding via Friendbot & registering on Soroban...");
+    setActionError(null);
+    setCreateStep(
+      "Generating Testnet wallet, funding via Friendbot & registering on Soroban..."
+    );
 
     try {
       const res = await fetch("/api/sandbox/create", {
@@ -137,11 +243,13 @@ export default function AgentSandbox({ onInspectAddress }: Props) {
         name: json.record?.name || agentName,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(nextStored));
-      setStoredAgent(nextStored);
+      notifyStorageListeners();
       setLogs([]);
-      await loadState(nextStored.address);
+      setRefreshTick((n) => n + 1);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create agent");
+      setActionError(
+        err instanceof Error ? err.message : "Failed to create agent"
+      );
     } finally {
       setCreating(false);
       setCreateStep("");
@@ -151,11 +259,12 @@ export default function AgentSandbox({ onInspectAddress }: Props) {
   async function handleCallService(service: SandboxService) {
     if (!storedAgent) return;
     setRunningServiceId(service.id);
-    setError(null);
+    setActionError(null);
 
     try {
-      // Step 1: Real HTTP 402 Probe
-      setRunPhase(`Calling endpoint → expecting HTTP 402 invoice (${service.priceXlm} XLM)...`);
+      setRunPhase(
+        `Calling endpoint → expecting HTTP 402 invoice (${service.priceXlm} XLM)...`
+      );
       const probeRes = await fetch("/api/sandbox/pay", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -163,7 +272,6 @@ export default function AgentSandbox({ onInspectAddress }: Props) {
       });
       const probeStatus = probeRes.status;
 
-      // Step 2: Settle via Soroban Guard Contract
       setRunPhase(
         `HTTP ${probeStatus} received → invoking pay_service() on Soroban Guard...`
       );
@@ -178,7 +286,9 @@ export default function AgentSandbox({ onInspectAddress }: Props) {
       });
       const settleJson = await settleRes.json();
       if (!settleRes.ok) {
-        throw new Error(settleJson.error || "Failed to execute Soroban payment");
+        throw new Error(
+          settleJson.error || "Failed to execute Soroban payment"
+        );
       }
 
       setLogs((prev) => [
@@ -196,9 +306,9 @@ export default function AgentSandbox({ onInspectAddress }: Props) {
         ...prev,
       ]);
 
-      await loadState(storedAgent.address);
+      setRefreshTick((n) => n + 1);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Execution error");
+      setActionError(err instanceof Error ? err.message : "Execution error");
     } finally {
       setRunningServiceId(null);
       setRunPhase("");
@@ -207,43 +317,87 @@ export default function AgentSandbox({ onInspectAddress }: Props) {
 
   function handleResetActiveAgent() {
     localStorage.removeItem(STORAGE_KEY);
-    setStoredAgent(null);
+    notifyStorageListeners();
     setLogs([]);
-    loadState(null);
+    setRefreshTick((n) => n + 1);
   }
+
+  function handleToggleSort(key: AgentSortKey) {
+    if (sortKey === key) {
+      setSortDir((prev) => (prev === "asc" ? "desc" : "asc"));
+    } else {
+      setSortKey(key);
+      setSortDir(key === "name" ? "asc" : "desc");
+    }
+  }
+
+  const sortedAgents = useMemo(() => {
+    const list = state?.agents ?? [];
+    return [...list].sort((a, b) => {
+      let cmp = 0;
+      if (sortKey === "name") {
+        cmp = a.name.localeCompare(b.name);
+      } else if (sortKey === "usage") {
+        const ua = a.spentTodayXlm / Math.max(a.dailyLimitXlm, 0.0001);
+        const ub = b.spentTodayXlm / Math.max(b.dailyLimitXlm, 0.0001);
+        cmp = ua - ub;
+      } else if (sortKey === "maxPerTx") {
+        cmp = a.maxPerTxXlm - b.maxPerTxXlm;
+      } else if (sortKey === "totalSpent") {
+        cmp = a.totalSpentXlm - b.totalSpentXlm;
+      } else {
+        cmp = a.txCount - b.txCount;
+      }
+      return sortDir === "asc" ? cmp : -cmp;
+    });
+  }, [state?.agents, sortKey, sortDir]);
 
   const activeRecord = state?.activeAgent ?? null;
   const spentPct = activeRecord
     ? Math.min(
         100,
-        Math.round((activeRecord.spentTodayXlm / Math.max(activeRecord.dailyLimitXlm, 0.0001)) * 100)
+        Math.round(
+          (activeRecord.spentTodayXlm /
+            Math.max(activeRecord.dailyLimitXlm, 0.0001)) *
+            100
+        )
       )
     : 0;
   const remainingToday = activeRecord
-    ? Math.max(0, Number((activeRecord.dailyLimitXlm - activeRecord.spentTodayXlm).toFixed(4)))
+    ? Math.max(
+        0,
+        Number((activeRecord.dailyLimitXlm - activeRecord.spentTodayXlm).toFixed(4))
+      )
     : 0;
 
   return (
     <div className="space-y-6">
       {/* Header Banner */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
-        <div className="flex flex-wrap items-start justify-between gap-4">
+      <div className="panel-card relative overflow-hidden rounded-2xl p-5">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -right-20 -top-20 h-56 w-56 rounded-full bg-emerald-500/10 blur-3xl"
+        />
+        <div className="relative flex flex-wrap items-start justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center gap-1 rounded-md bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-300">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-500/25 dark:text-emerald-300">
                 <ShieldCheck className="h-3.5 w-3.5" />
                 Live Soroban Testnet Contract
               </span>
-              <span className="text-xs text-slate-500">Zero wallet setup needed</span>
+              <span className="text-xs text-slate-500">
+                Zero wallet setup needed
+              </span>
             </div>
-            <h2 className="mt-2 text-lg font-bold text-white">
-              Guarded Agent Payment Sandbox (x402 + Soroban)
+            <h2 className="mt-2.5 text-lg font-semibold tracking-tight text-slate-900 dark:text-white">
+              Guarded Agent Payment Sandbox
             </h2>
-            <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-400">
-              Spawn an autonomous Testnet agent wallet, register its per-transaction and 24-hour
-              spending caps on-chain, and fire real HTTP 402 requests. Payments within policy
-              settle XLM through the contract and appear live in the Testnet analytics feed;
-              overspending attempts are blocked on-chain with a verifiable explorer event.
+            <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+              Spawn an autonomous Testnet agent wallet, register its
+              per-transaction and 24-hour spending caps on-chain, and fire real
+              HTTP 402 requests. Compliant payments settle through the contract;
+              overspending attempts are blocked on-chain with a verifiable
+              explorer event.
             </p>
           </div>
 
@@ -253,105 +407,164 @@ export default function AgentSandbox({ onInspectAddress }: Props) {
                 href={state.contractExplorerUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-sky-500/50 hover:text-white"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:border-sky-500/50 hover:text-slate-950 dark:border-slate-700/80 dark:bg-slate-950/90 dark:text-slate-200 dark:hover:text-white"
               >
-                <span className="font-mono text-slate-400">
+                <span className="font-mono text-slate-500 dark:text-slate-400">
                   {shortAddr(state.contractId)}
                 </span>
-                <span>Open in Explorer</span>
+                <span>Explorer</span>
                 <ExternalLink className="h-3.5 w-3.5" />
               </a>
             )}
             <button
               type="button"
-              onClick={() => loadState(storedAgent?.address)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800 hover:text-white"
+              onClick={triggerSync}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-950/90 dark:text-slate-300 dark:hover:border-slate-700 dark:hover:bg-slate-800 dark:hover:text-white"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${
+                  loading ? "animate-spin text-sky-500 dark:text-sky-400" : ""
+                }`}
+              />
               Sync Chain
             </button>
           </div>
         </div>
+
+        {/* 3-Step Flow Indicator */}
+        <div className="relative mt-4 grid grid-cols-1 gap-2 border-t border-slate-200/80 pt-4 sm:grid-cols-3 dark:border-slate-800/70">
+          {[
+            {
+              step: "01",
+              title: "Fund & Set Caps",
+              desc: "Friendbot wallet + Soroban policy",
+            },
+            {
+              step: "02",
+              title: "HTTP 402 Probe",
+              desc: "Real invoice handshake from API",
+            },
+            {
+              step: "03",
+              title: "On-Chain Guard",
+              desc: "Settle or revert with audit trail",
+            },
+          ].map((item) => (
+            <div
+              key={item.step}
+              className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/90 px-3 py-2 dark:border-slate-800/70 dark:bg-slate-950/50"
+            >
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-sky-500/15 font-mono text-[10px] font-semibold text-sky-700 ring-1 ring-sky-500/25 dark:text-sky-300">
+                {item.step}
+              </span>
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold text-slate-900 dark:text-slate-100">
+                  {item.title}
+                </p>
+                <p className="truncate text-[10px] text-slate-500">
+                  {item.desc}
+                </p>
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
 
       {error && (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-200">
+        <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-700 dark:text-rose-200">
           {error}
         </div>
       )}
 
       {/* 4 Live On-Chain Global KPIs */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-          <div className="flex items-center justify-between text-[11px] font-medium text-slate-400">
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="panel-card panel-card-interactive rounded-2xl p-4">
+          <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
             <span>Registered Agents</span>
-            <Bot className="h-3.5 w-3.5 text-violet-400" />
+            <span className="rounded-lg bg-violet-500/10 p-1.5 ring-1 ring-violet-500/20">
+              <Bot className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />
+            </span>
           </div>
-          <p className="mt-2 text-2xl font-bold text-white">
+          <p className="mt-2.5 text-2xl font-semibold tracking-tight tabular-nums text-slate-900 dark:text-white">
             {state?.stats.totalAgents ?? 0}
           </p>
-          <p className="mt-1 text-[11px] text-slate-500">Stored in Soroban state</p>
+          <p className="mt-1 text-[11px] text-slate-500">
+            Stored in Soroban state
+          </p>
         </div>
 
-        <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-          <div className="flex items-center justify-between text-[11px] font-medium text-slate-400">
+        <div className="panel-card panel-card-interactive rounded-2xl p-4">
+          <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
             <span>Settled Payments</span>
-            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+            <span className="rounded-lg bg-emerald-500/10 p-1.5 ring-1 ring-emerald-500/20">
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+            </span>
           </div>
-          <p className="mt-2 text-2xl font-bold text-emerald-300">
+          <p className="mt-2.5 text-2xl font-semibold tracking-tight tabular-nums text-emerald-600 dark:text-emerald-300">
             {state?.stats.totalPayments ?? 0}
           </p>
-          <p className="mt-1 text-[11px] text-slate-500">Passed spending policy</p>
+          <p className="mt-1 text-[11px] text-slate-500">
+            Passed spending policy
+          </p>
         </div>
 
-        <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-          <div className="flex items-center justify-between text-[11px] font-medium text-slate-400">
+        <div className="panel-card panel-card-interactive rounded-2xl p-4">
+          <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
             <span>Blocked Overspends</span>
-            <ShieldAlert className="h-3.5 w-3.5 text-rose-400" />
+            <span className="rounded-lg bg-rose-500/10 p-1.5 ring-1 ring-rose-500/20">
+              <ShieldAlert className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" />
+            </span>
           </div>
-          <p className="mt-2 text-2xl font-bold text-rose-300">
+          <p className="mt-2.5 text-2xl font-semibold tracking-tight tabular-nums text-rose-600 dark:text-rose-300">
             {state?.stats.totalBlocked ?? 0}
           </p>
           <p className="mt-1 text-[11px] text-slate-500">Prevented on-chain</p>
         </div>
 
-        <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-          <div className="flex items-center justify-between text-[11px] font-medium text-slate-400">
+        <div className="panel-card panel-card-interactive rounded-2xl p-4">
+          <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
             <span>Protected Volume</span>
-            <Wallet className="h-3.5 w-3.5 text-sky-400" />
+            <span className="rounded-lg bg-sky-500/10 p-1.5 ring-1 ring-sky-500/20">
+              <Wallet className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+            </span>
           </div>
-          <p className="mt-2 flex items-baseline gap-1.5 text-2xl font-bold text-white">
+          <p className="mt-2.5 flex items-baseline gap-1.5 text-2xl font-semibold tracking-tight tabular-nums text-slate-900 dark:text-white">
             <span>{state?.stats.totalVolumeXlm ?? 0}</span>
-            <span className="text-xs font-medium text-slate-400">XLM</span>
+            <span className="text-[11px] font-medium text-sky-600 dark:text-sky-300/90">
+              XLM
+            </span>
           </p>
-          <p className="mt-1 text-[11px] text-slate-500">Settled via native SAC</p>
+          <p className="mt-1 text-[11px] text-slate-500">
+            Settled via native SAC
+          </p>
         </div>
       </div>
 
       {/* Main Split: Agent Builder/Card + x402 Test Bench */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         {/* Left: Create or Active Agent */}
         <div className="space-y-4 lg:col-span-5">
           {!storedAgent || !activeRecord ? (
             <form
               onSubmit={handleCreateAgent}
-              className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4"
+              className="panel-card rounded-2xl p-5 space-y-4"
             >
               <div>
-                <h3 className="flex items-center gap-2 text-sm font-semibold text-white">
-                  <Sparkles className="h-4 w-4 text-sky-400" />
+                <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
+                  <Sparkles className="h-4 w-4 text-sky-600 dark:text-sky-400" />
                   1. Deploy a Guarded Testnet Agent
                 </h3>
-                <p className="mt-1 text-xs text-slate-400">
-                  Auto-funds a fresh Testnet wallet with Friendbot and registers your spending caps
-                  on Soroban.
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Auto-funds a fresh Testnet wallet with Friendbot and registers
+                  your spending caps on Soroban.
                 </p>
               </div>
 
               {/* Quick Policy Presets */}
               <div className="grid grid-cols-3 gap-2">
                 {POLICY_PRESETS.map((preset) => {
-                  const selected = dailyLimit === preset.daily && maxPerTx === preset.perTx;
+                  const selected =
+                    dailyLimit === preset.daily && maxPerTx === preset.perTx;
                   return (
                     <button
                       key={preset.label}
@@ -360,15 +573,20 @@ export default function AgentSandbox({ onInspectAddress }: Props) {
                         setDailyLimit(preset.daily);
                         setMaxPerTx(preset.perTx);
                       }}
-                      className={`rounded-lg border px-2 py-2 text-left transition ${
+                      className={`rounded-xl border px-2.5 py-2 text-left transition ${
                         selected
-                          ? "border-sky-500/60 bg-sky-500/10 text-white"
-                          : "border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-700"
+                          ? "border-sky-500/50 bg-sky-500/10 text-slate-900 ring-1 ring-sky-500/25 dark:text-white"
+                          : "border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-300 dark:hover:border-slate-700"
                       }`}
                     >
-                      <p className="text-[11px] font-semibold">{preset.label}</p>
-                      <p className="mt-0.5 font-mono text-[10px] text-slate-400">
+                      <p className="text-[11px] font-semibold leading-tight">
+                        {preset.label}
+                      </p>
+                      <p className="mt-1 font-mono text-[10px] text-sky-700 dark:text-sky-300/90">
                         {preset.daily}d / {preset.perTx}tx
+                      </p>
+                      <p className="mt-0.5 text-[9px] text-slate-500">
+                        {preset.hint}
                       </p>
                     </button>
                   );
@@ -377,7 +595,7 @@ export default function AgentSandbox({ onInspectAddress }: Props) {
 
               <div className="space-y-3">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-300">
+                  <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
                     Agent Name
                   </label>
                   <input
@@ -387,13 +605,13 @@ export default function AgentSandbox({ onInspectAddress }: Props) {
                     value={agentName}
                     onChange={(e) => setAgentName(e.target.value)}
                     placeholder="e.g. Arbitrage Scout"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-sky-500 focus:outline-none"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 transition focus:border-sky-500/70 focus:outline-none dark:border-slate-800 dark:bg-slate-950/90 dark:text-white"
                   />
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-300">
+                    <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
                       24h Daily Limit (XLM)
                     </label>
                     <input
@@ -404,11 +622,11 @@ export default function AgentSandbox({ onInspectAddress }: Props) {
                       required
                       value={dailyLimit}
                       onChange={(e) => setDailyLimit(e.target.value)}
-                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-sky-500 focus:outline-none"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 tabular-nums transition focus:border-sky-500/70 focus:outline-none dark:border-slate-800 dark:bg-slate-950/90 dark:text-white"
                     />
                   </div>
                   <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-300">
+                    <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
                       Max per Tx (XLM)
                     </label>
                     <input
@@ -419,7 +637,7 @@ export default function AgentSandbox({ onInspectAddress }: Props) {
                       required
                       value={maxPerTx}
                       onChange={(e) => setMaxPerTx(e.target.value)}
-                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-sky-500 focus:outline-none"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 tabular-nums transition focus:border-sky-500/70 focus:outline-none dark:border-slate-800 dark:bg-slate-950/90 dark:text-white"
                     />
                   </div>
                 </div>
@@ -428,7 +646,7 @@ export default function AgentSandbox({ onInspectAddress }: Props) {
               <button
                 type="submit"
                 disabled={creating}
-                className="flex w-full items-center justify-center gap-2 rounded-lg bg-sky-500 px-4 py-2.5 text-xs font-semibold text-slate-950 transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-60"
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
               >
                 {creating ? (
                   <>
@@ -444,33 +662,43 @@ export default function AgentSandbox({ onInspectAddress }: Props) {
               </button>
 
               {createStep && (
-                <p className="text-[11px] text-sky-300">{createStep}</p>
+                <p className="rounded-lg border border-sky-500/20 bg-sky-500/5 px-3 py-2 text-[11px] text-sky-700 dark:text-sky-300">
+                  {createStep}
+                </p>
               )}
             </form>
           ) : (
-            <div className="rounded-xl border border-emerald-500/30 bg-slate-900/80 p-5 space-y-4">
+            <div className="rounded-2xl border border-emerald-500/35 bg-gradient-to-b from-emerald-500/[0.08] to-white p-5 shadow-lg space-y-4 dark:border-emerald-500/30 dark:from-emerald-500/[0.06] dark:to-[#0b1120]">
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-500/25 dark:text-emerald-300">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400" />
                     Active On-Chain Agent
                   </span>
-                  <h3 className="mt-1.5 text-base font-bold text-white">
+                  <h3 className="mt-2 text-base font-semibold text-slate-900 dark:text-white">
                     {activeRecord.name}
                   </h3>
                   <div className="mt-1 flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => onInspectAddress(activeRecord.address, "testnet")}
-                      className="font-mono text-xs text-sky-400 hover:underline"
+                      onClick={() =>
+                        onInspectAddress(activeRecord.address, "testnet")
+                      }
+                      className="font-mono text-xs text-sky-600 hover:underline dark:text-sky-400"
                       title="Inspect this agent in Address Inspector"
                     >
                       {shortAddr(activeRecord.address)}
                     </button>
+                    <CopyButton
+                      value={activeRecord.address}
+                      title="Copy agent address"
+                      iconClassName="h-3 w-3"
+                    />
                     <a
                       href={`${EXPLORER_ACCOUNT_URLS.testnet}${activeRecord.address}`}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-0.5 text-[11px] text-slate-400 hover:text-white"
+                      className="inline-flex items-center gap-0.5 text-[11px] text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
                       title="View wallet on Stellar Expert Testnet"
                     >
                       <span>Explorer</span>
@@ -482,65 +710,85 @@ export default function AgentSandbox({ onInspectAddress }: Props) {
                 <button
                   type="button"
                   onClick={handleResetActiveAgent}
-                  className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800 hover:text-white"
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700/80 dark:bg-slate-950/90 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:bg-slate-800 dark:hover:text-white"
                 >
                   New Agent
                 </button>
               </div>
 
               {/* Daily Budget Bar */}
-              <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3.5 space-y-2">
+              <div className="rounded-xl border border-slate-200 bg-white/80 p-3.5 space-y-2.5 dark:border-slate-800/80 dark:bg-slate-950/70">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-400">24h Budget Used</span>
-                  <span className="font-mono font-semibold text-white">
-                    {activeRecord.spentTodayXlm} / {activeRecord.dailyLimitXlm} XLM ({spentPct}%)
+                  <span className="text-slate-500 dark:text-slate-400">
+                    24h Budget Used
+                  </span>
+                  <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
+                    {activeRecord.spentTodayXlm} / {activeRecord.dailyLimitXlm}{" "}
+                    XLM{" "}
+                    <span className="text-slate-500 dark:text-slate-400">
+                      ({spentPct}%)
+                    </span>
                   </span>
                 </div>
-                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800/90">
                   <div
-                    className={`h-full transition-all ${
-                      spentPct >= 90 ? "bg-rose-500" : spentPct >= 60 ? "bg-amber-400" : "bg-emerald-400"
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      spentPct >= 90
+                        ? "bg-gradient-to-r from-rose-500 to-rose-400"
+                        : spentPct >= 60
+                          ? "bg-gradient-to-r from-amber-500 to-amber-300"
+                          : "bg-gradient-to-r from-emerald-500 to-teal-400"
                     }`}
                     style={{ width: `${spentPct}%` }}
                   />
                 </div>
-                <div className="flex items-center justify-between text-[11px] text-slate-400">
-                  <span>Max per Tx: {activeRecord.maxPerTxXlm} XLM</span>
+                <div className="flex items-center justify-between text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                  <span>Max / Tx: {activeRecord.maxPerTxXlm} XLM</span>
                   <span>Remaining: {remainingToday} XLM</span>
                 </div>
               </div>
 
               {/* Agent Metrics */}
               <div className="grid grid-cols-3 gap-2 text-center">
-                <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-2.5">
-                  <p className="text-[10px] text-slate-400">Wallet Balance</p>
-                  <p className="mt-1 font-mono text-xs font-bold text-white">
+                <div className="rounded-xl border border-slate-200 bg-white/80 p-3 dark:border-slate-800/80 dark:bg-slate-950/60">
+                  <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                    Balance
+                  </p>
+                  <p className="mt-1 font-mono text-xs font-semibold tabular-nums text-slate-900 dark:text-white">
                     {state?.activeBalanceXlm?.toLocaleString("en-US", {
                       maximumFractionDigits: 2,
                     }) ?? "—"}{" "}
                     XLM
                   </p>
                 </div>
-                <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-2.5">
-                  <p className="text-[10px] text-slate-400">Paid Txs</p>
-                  <p className="mt-1 text-xs font-bold text-emerald-300">
+                <div className="rounded-xl border border-slate-200 bg-white/80 p-3 dark:border-slate-800/80 dark:bg-slate-950/60">
+                  <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                    Paid Txs
+                  </p>
+                  <p className="mt-1 text-xs font-semibold tabular-nums text-emerald-600 dark:text-emerald-300">
                     {activeRecord.txCount}
                   </p>
                 </div>
-                <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-2.5">
-                  <p className="text-[10px] text-slate-400">Blocked Txs</p>
-                  <p className="mt-1 text-xs font-bold text-rose-300">
+                <div className="rounded-xl border border-slate-200 bg-white/80 p-3 dark:border-slate-800/80 dark:bg-slate-950/60">
+                  <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                    Blocked Txs
+                  </p>
+                  <p className="mt-1 text-xs font-semibold tabular-nums text-rose-600 dark:text-rose-300">
                     {activeRecord.blockedCount}
                   </p>
                 </div>
               </div>
 
-              <p className="rounded-lg border border-slate-800/80 bg-slate-950/50 px-3 py-2 text-[11px] leading-relaxed text-slate-400">
-                Tip: Test both guardrails on-chain — fire an API priced above{" "}
-                <span className="font-mono text-slate-200">{activeRecord.maxPerTxXlm} XLM</span>{" "}
+              <p className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-[11px] leading-relaxed text-slate-600 dark:border-slate-800/70 dark:bg-slate-950/50 dark:text-slate-400">
+                Tip: Test both guardrails — call an API priced above{" "}
+                <span className="font-mono text-slate-900 dark:text-slate-200">
+                  {activeRecord.maxPerTxXlm} XLM
+                </span>{" "}
                 for a per-tx block, or spend past{" "}
-                <span className="font-mono text-slate-200">{remainingToday} XLM</span> remaining
-                for a 24h budget block.
+                <span className="font-mono text-slate-900 dark:text-slate-200">
+                  {remainingToday} XLM
+                </span>{" "}
+                remaining for a 24h budget block.
               </p>
             </div>
           )}
@@ -548,19 +796,29 @@ export default function AgentSandbox({ onInspectAddress }: Props) {
 
         {/* Right: x402 Service Endpoints */}
         <div className="space-y-4 lg:col-span-7">
-          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
-            <div>
-              <h3 className="flex items-center gap-2 text-sm font-semibold text-white">
-                <Activity className="h-4 w-4 text-emerald-400" />
-                2. Fire Real x402 Requests Through Soroban Guard
-              </h3>
-              <p className="mt-1 text-xs text-slate-400">
-                Each button triggers an actual HTTP 402 invoice handshake, then submits{" "}
-                <code className="text-sky-300">pay_service()</code> to the Testnet contract.
-              </p>
+          <div className="panel-card rounded-2xl p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
+                  <Activity className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  2. Fire Real x402 Requests Through Soroban Guard
+                </h3>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Each call runs a live HTTP 402 invoice handshake, then submits{" "}
+                  <code className="text-sky-600 dark:text-sky-300">
+                    pay_service()
+                  </code>{" "}
+                  to Testnet.
+                </p>
+              </div>
+              {(!storedAgent || !activeRecord) && (
+                <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-amber-500/25 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-500/20">
+                  Create an agent first
+                </span>
+              )}
             </div>
 
-            <div className="space-y-3">
+            <div className="space-y-2.5">
               {(state?.services || []).map((svc) => {
                 const isRunning = runningServiceId === svc.id;
                 const willExceedPerTx =
@@ -568,43 +826,56 @@ export default function AgentSandbox({ onInspectAddress }: Props) {
                 const willExceedDaily =
                   activeRecord &&
                   !willExceedPerTx &&
-                  activeRecord.spentTodayXlm + svc.priceXlm > activeRecord.dailyLimitXlm;
+                  activeRecord.spentTodayXlm + svc.priceXlm >
+                    activeRecord.dailyLimitXlm;
 
                 return (
                   <div
                     key={svc.id}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/60 p-4"
+                    className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-slate-50/90 p-4 transition dark:bg-slate-950/60 ${
+                      willExceedPerTx
+                        ? "border-rose-500/30 hover:border-rose-500/50 dark:border-rose-500/25 dark:hover:border-rose-500/45"
+                        : willExceedDaily
+                          ? "border-amber-500/30 hover:border-amber-500/50 dark:border-amber-500/25 dark:hover:border-amber-500/45"
+                          : "border-slate-200 hover:border-slate-300 dark:border-slate-800/90 dark:hover:border-slate-700"
+                    }`}
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs font-semibold text-white">
+                        <span className="text-xs font-semibold text-slate-900 dark:text-white">
                           {svc.name}
                         </span>
-                        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                        <span className="rounded-md bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800/90 dark:text-slate-300">
                           {svc.tag}
                         </span>
-                        <span className="font-mono text-xs font-bold text-sky-300">
+                        <span className="font-mono text-xs font-semibold tabular-nums text-sky-700 dark:text-sky-300">
                           {svc.priceXlm} XLM
                         </span>
                         {willExceedPerTx && (
-                          <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-300">
-                            Exceeds Max/Tx Cap
+                          <span className="rounded-md bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-700 ring-1 ring-rose-500/25 dark:text-rose-300">
+                            Will Block (Max/Tx)
                           </span>
                         )}
                         {willExceedDaily && (
-                          <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
-                            Exceeds 24h Daily Cap
+                          <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-amber-500/25 dark:text-amber-300">
+                            Will Block (24h Cap)
                           </span>
                         )}
                       </div>
-                      <p className="mt-1 text-xs text-slate-400">{svc.description}</p>
+                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                        {svc.description}
+                      </p>
                     </div>
 
                     <button
                       type="button"
-                      disabled={!storedAgent || !activeRecord || runningServiceId !== null}
+                      disabled={
+                        !storedAgent ||
+                        !activeRecord ||
+                        runningServiceId !== null
+                      }
                       onClick={() => handleCallService(svc)}
-                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-950 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-35 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white"
                     >
                       {isRunning ? (
                         <>
@@ -614,7 +885,7 @@ export default function AgentSandbox({ onInspectAddress }: Props) {
                       ) : (
                         <>
                           <Play className="h-3.5 w-3.5" />
-                          <span>Call x402 API</span>
+                          <span>Call API</span>
                         </>
                       )}
                     </button>
@@ -624,48 +895,57 @@ export default function AgentSandbox({ onInspectAddress }: Props) {
             </div>
 
             {runPhase && (
-              <div className="flex items-center gap-2 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
-                <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+              <div className="flex items-center gap-2 rounded-xl border border-sky-500/30 bg-sky-500/10 px-3.5 py-2.5 text-xs text-sky-800 dark:text-sky-200">
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                 <span>{runPhase}</span>
               </div>
             )}
 
             {/* Execution Trace Output */}
-            {logs.length > 0 && (
-              <div className="space-y-3 border-t border-slate-800 pt-4">
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                  Live x402 + Soroban Execution Trace
-                </h4>
-                {logs.map((log) => (
+            <div className="space-y-3 border-t border-slate-200/80 pt-4 dark:border-slate-800/70">
+              <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                <Terminal className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                <span>Live Execution Trace</span>
+              </div>
+
+              {logs.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 px-4 py-6 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-950/40">
+                  Trigger any endpoint above to inspect the live HTTP 402 probe
+                  and Soroban contract response here.
+                </div>
+              ) : (
+                logs.map((log) => (
                   <div
                     key={log.id}
                     className={`rounded-xl border p-3.5 text-xs space-y-2 ${
                       log.settled
-                        ? "border-emerald-500/30 bg-emerald-500/5"
-                        : "border-rose-500/30 bg-rose-500/5"
+                        ? "border-emerald-500/35 bg-emerald-500/[0.06]"
+                        : "border-rose-500/35 bg-rose-500/[0.06]"
                     }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         {log.settled ? (
-                          <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                          <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                         ) : (
-                          <ShieldAlert className="h-4 w-4 text-rose-400" />
+                          <ShieldAlert className="h-4 w-4 text-rose-600 dark:text-rose-400" />
                         )}
-                        <span className="font-semibold text-white">
+                        <span className="font-semibold text-slate-900 dark:text-white">
                           {log.serviceName} ({log.amountXlm} XLM)
                         </span>
-                        <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
+                        <span className="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-[10px] text-amber-800 dark:bg-slate-800 dark:text-amber-300">
                           HTTP {log.probeStatus}
                         </span>
                         <span
                           className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
                             log.settled
-                              ? "bg-emerald-500/20 text-emerald-300"
-                              : "bg-rose-500/20 text-rose-300"
+                              ? "bg-emerald-500/20 text-emerald-800 dark:text-emerald-300"
+                              : "bg-rose-500/20 text-rose-800 dark:text-rose-300"
                           }`}
                         >
-                          {log.settled ? "SETTLED ON-CHAIN" : "BLOCKED BY GUARD"}
+                          {log.settled
+                            ? "SETTLED ON-CHAIN"
+                            : "BLOCKED BY GUARD"}
                         </span>
                       </div>
 
@@ -673,106 +953,193 @@ export default function AgentSandbox({ onInspectAddress }: Props) {
                         href={log.explorerUrl}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-center gap-1 font-mono text-[11px] text-sky-300 hover:underline"
+                        className="inline-flex items-center gap-1 font-mono text-[11px] text-sky-600 hover:underline dark:text-sky-300"
                       >
-                        <span>Open in Explorer</span>
+                        <span>Explorer</span>
                         <ExternalLink className="h-3 w-3" />
                       </a>
                     </div>
 
                     {log.blockedReason && (
-                      <p className="text-rose-200">{log.blockedReason}</p>
+                      <p className="text-rose-700 dark:text-rose-200">
+                        {log.blockedReason}
+                      </p>
                     )}
 
                     {log.unlockedPayload && (
-                      <pre className="overflow-x-auto rounded-lg border border-slate-800 bg-slate-950 p-2.5 font-mono text-[11px] text-emerald-200">
+                      <pre className="overflow-x-auto rounded-lg border border-slate-200 bg-slate-950 p-3 font-mono text-[11px] text-emerald-200 dark:border-slate-800">
                         {JSON.stringify(log.unlockedPayload, null, 2)}
                       </pre>
                     )}
                   </div>
-                ))}
-              </div>
-            )}
+                ))
+              )}
+            </div>
           </div>
         </div>
       </div>
 
-      {/* Bottom Table: On-Chain Guarded Agents Registry */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900/70">
-        <div className="border-b border-slate-800 px-5 py-4">
-          <h3 className="text-sm font-semibold text-white">
+      {/* Bottom Table: Sortable On-Chain Guarded Agents Registry */}
+      <div className="panel-card overflow-hidden rounded-2xl">
+        <div className="border-b border-slate-200 px-5 py-4 dark:border-slate-800/80">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
             On-Chain Guarded Agents Registry
           </h3>
-          <p className="text-xs text-slate-400">
-            Live state read directly from <code className="text-sky-300">list_agents()</code> on
-            Soroban Testnet
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+            Live state read directly from{" "}
+            <code className="text-sky-600 dark:text-sky-300">list_agents()</code>{" "}
+            on Soroban Testnet — click headers to sort
           </p>
         </div>
 
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="border-b border-slate-800 bg-slate-950/40 text-[11px] uppercase tracking-wider text-slate-400">
+            <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800/80 dark:bg-slate-950/60 dark:text-slate-400">
               <tr>
-                <th className="px-5 py-3">Agent</th>
+                <th className="px-5 py-3">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSort("name")}
+                    className="inline-flex items-center gap-1 uppercase tracking-wider transition hover:text-slate-900 dark:hover:text-white"
+                  >
+                    <span>Agent</span>
+                    <SortIcon active={sortKey === "name"} dir={sortDir} />
+                  </button>
+                </th>
                 <th className="px-5 py-3">Wallet</th>
-                <th className="px-5 py-3">24h Budget Usage</th>
-                <th className="px-5 py-3">Max / Tx</th>
-                <th className="px-5 py-3">Total Spent</th>
-                <th className="px-5 py-3 text-right">Paid / Blocked</th>
+                <th className="px-5 py-3">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSort("usage")}
+                    className="inline-flex items-center gap-1 uppercase tracking-wider transition hover:text-slate-900 dark:hover:text-white"
+                  >
+                    <span>24h Budget Usage</span>
+                    <SortIcon active={sortKey === "usage"} dir={sortDir} />
+                  </button>
+                </th>
+                <th className="px-5 py-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSort("maxPerTx")}
+                    className="inline-flex items-center gap-1 uppercase tracking-wider transition hover:text-slate-900 dark:hover:text-white"
+                  >
+                    <span>Max / Tx</span>
+                    <SortIcon active={sortKey === "maxPerTx"} dir={sortDir} />
+                  </button>
+                </th>
+                <th className="px-5 py-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSort("totalSpent")}
+                    className="inline-flex items-center gap-1 uppercase tracking-wider transition hover:text-slate-900 dark:hover:text-white"
+                  >
+                    <span>Total Spent</span>
+                    <SortIcon active={sortKey === "totalSpent"} dir={sortDir} />
+                  </button>
+                </th>
+                <th className="px-5 py-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSort("txCount")}
+                    className="inline-flex items-center gap-1 uppercase tracking-wider transition hover:text-slate-900 dark:hover:text-white"
+                  >
+                    <span>Paid / Blocked</span>
+                    <SortIcon active={sortKey === "txCount"} dir={sortDir} />
+                  </button>
+                </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/70">
-              {!state || state.agents.length === 0 ? (
+            <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/60">
+              {sortedAgents.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-5 py-8 text-center text-slate-500">
-                    No agents registered yet. Create the first guarded agent above.
+                  <td
+                    colSpan={6}
+                    className="px-5 py-10 text-center text-slate-500"
+                  >
+                    No agents registered yet. Create the first guarded agent
+                    above.
                   </td>
                 </tr>
               ) : (
-                state.agents.map((ag) => {
+                sortedAgents.map((ag) => {
+                  const isYou = storedAgent?.address === ag.address;
                   const pct = Math.min(
                     100,
-                    Math.round((ag.spentTodayXlm / Math.max(ag.dailyLimitXlm, 0.0001)) * 100)
+                    Math.round(
+                      (ag.spentTodayXlm / Math.max(ag.dailyLimitXlm, 0.0001)) *
+                        100
+                    )
                   );
                   return (
-                    <tr key={ag.address} className="hover:bg-slate-800/40">
-                      <td className="whitespace-nowrap px-5 py-3 font-semibold text-white">
-                        {ag.name}
+                    <tr
+                      key={ag.address}
+                      className={`group transition hover:bg-slate-100/70 dark:hover:bg-slate-800/35 ${
+                        isYou ? "bg-emerald-500/[0.06]" : ""
+                      }`}
+                    >
+                      <td className="whitespace-nowrap px-5 py-3 font-semibold text-slate-900 dark:text-white">
+                        <span className="inline-flex items-center gap-2">
+                          {ag.name}
+                          {isYou && (
+                            <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
+                              You
+                            </span>
+                          )}
+                        </span>
                       </td>
                       <td className="whitespace-nowrap px-5 py-3">
-                        <button
-                          type="button"
-                          onClick={() => onInspectAddress(ag.address, "testnet")}
-                          className="font-mono text-sky-300 hover:underline"
-                        >
-                          {shortAddr(ag.address)}
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onInspectAddress(ag.address, "testnet")
+                            }
+                            className="font-mono text-sky-600 hover:underline dark:text-sky-300"
+                          >
+                            {shortAddr(ag.address)}
+                          </button>
+                          <CopyButton
+                            value={ag.address}
+                            iconClassName="h-3 w-3"
+                            className="opacity-0 group-hover:opacity-100 focus:opacity-100"
+                          />
+                        </div>
                       </td>
                       <td className="whitespace-nowrap px-5 py-3">
-                        <div className="flex items-center gap-2">
-                          <div className="h-1.5 w-20 overflow-hidden rounded-full bg-slate-800">
+                        <div className="flex items-center gap-2.5">
+                          <div className="h-1.5 w-20 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
                             <div
-                              className={`h-full ${
-                                pct >= 90 ? "bg-rose-500" : "bg-emerald-400"
+                              className={`h-full rounded-full ${
+                                pct >= 90
+                                  ? "bg-rose-500"
+                                  : pct >= 60
+                                    ? "bg-amber-400"
+                                    : "bg-emerald-500 dark:bg-emerald-400"
                               }`}
                               style={{ width: `${pct}%` }}
                             />
                           </div>
-                          <span className="font-mono text-slate-300">
+                          <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
                             {ag.spentTodayXlm} / {ag.dailyLimitXlm} XLM
                           </span>
                         </div>
                       </td>
-                      <td className="whitespace-nowrap px-5 py-3 font-mono text-slate-300">
+                      <td className="whitespace-nowrap px-5 py-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
                         {ag.maxPerTxXlm} XLM
                       </td>
-                      <td className="whitespace-nowrap px-5 py-3 font-mono font-semibold text-emerald-300">
+                      <td className="whitespace-nowrap px-5 py-3 text-right font-mono font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">
                         {ag.totalSpentXlm} XLM
                       </td>
-                      <td className="whitespace-nowrap px-5 py-3 text-right font-mono">
-                        <span className="text-emerald-300">{ag.txCount}</span>
-                        <span className="mx-1 text-slate-600">/</span>
-                        <span className="text-rose-300">{ag.blockedCount}</span>
+                      <td className="whitespace-nowrap px-5 py-3 text-right font-mono tabular-nums">
+                        <span className="text-emerald-600 dark:text-emerald-300">
+                          {ag.txCount}
+                        </span>
+                        <span className="mx-1 text-slate-400 dark:text-slate-600">
+                          /
+                        </span>
+                        <span className="text-rose-600 dark:text-rose-300">
+                          {ag.blockedCount}
+                        </span>
                       </td>
                     </tr>
                   );
