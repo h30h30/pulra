@@ -18,20 +18,30 @@ Pulra addresses both sides in one app:
 ### 1. Live Payments Analytics (Mainnet & Testnet)
 - **Verified Rail Tracking:** Queries Horizon directly for active MPP routers, direct-settlement operators, and x402 facilitators, deduplicating multi-signer facilitators by transaction hash.
 - **Clean Signal Filtering:** Filters out promotional XLM dust spam (`<= 0.0001 XLM`, toggleable in the feed) and excludes Testnet Friendbot faucet funding from agent payment volume.
-- **Breakdowns & Charts:** Switch between `By Service` and `By Wallet` views, filter by asset (`USDC`, `XLM`) and time window, and inspect period volume alongside cumulative growth on a dual-axis chart, mean vs. median payment sizes, ticket size distributions, hourly UTC activity rhythms, and a paginated live feed (20 rows per page).
+- **Breakdowns & Charts:** Switch between `By Service` and `By Wallet` views, filter by asset (`USDC`, `XLM`) and time window, and inspect period volume alongside cumulative growth on a dual-axis chart, mean vs. median payment sizes, ticket size distributions, and hourly UTC activity rhythms.
+- **Interactive Cross-Filtering:** Click any slice or legend row in the share donut chart, bar in the `Mean vs. Median Volume per Tx` chart, or `Rail` badge in the table to filter the live payment feed directly to that service or wallet.
 - **Adaptive Horizon Window:** Automatically switches to hourly granularity when a live Horizon scan covers a short burst window (such as Testnet activity) and disables timeframe presets wider than the scanned window.
+- **Feed Tools:** Search by address, label, rail, asset, or tx hash; sort columns (`Time`, `Amount`, `Rail`); copy addresses and hashes in one click; export visible rows to CSV; and paginate 20 rows per page.
 
 ### 2. Service Directory
-- Browse active x402 and MPP endpoints available on Stellar along with pricing and provider metadata.
+- Browse active x402 and MPP endpoints available on Stellar with live health counts across `Verified`, `Available`, `Unavailable`, and `All` statuses.
+- Click health summary cards to filter immediately, narrow by category or provider search, reset active filters in one click, and inspect pricing and documentation links.
 
 ### 3. Address Inspector
-- Inspect any standard Stellar account (`G...`) or Soroban Smart Account (`C...`) on Mainnet or Testnet, view balances and payment history, and jump straight to Stellarchain (Mainnet) or Stellar Expert (Testnet).
+- Inspect any standard Stellar account (`G...`) or Soroban Smart Account (`C...`) on Mainnet or Testnet with real-time format validation (56 characters, `G` or `C` prefix).
+- View live balances, sent/received summaries by asset, and matched x402 / MPP payments, with one-click copy, counterparty drill-down, quick sample addresses, and direct links to Stellarchain (Mainnet) or Stellar Expert (Testnet).
 
 ### 4. Agent Sandbox (HTTP 402 + Soroban Guard)
-- **Zero Wallet Setup:** Spawns a fresh Testnet keypair, funds it via Friendbot, and registers your spending policy (`daily_limit` and `max_per_tx`) on-chain in one click. Quick presets (`Standard Guard`, `Tight Daily Cap`, `High Allowance`) let you test different limits immediately.
-- **Real HTTP 402 Handshake:** Clicking any sandbox API first triggers an actual `HTTP 402 Payment Required` invoice response with `X-Payment-Required` headers, then invokes `pay_service()` on the Soroban contract.
+- **Zero Wallet Setup:** Spawns a fresh Testnet keypair, funds it via Friendbot, and registers your spending policy (`daily_limit` and `max_per_tx`) on-chain in one click. Quick presets (`Standard Guard`, `Tight Daily Cap`, `High Allowance`) show their effect before deployment.
+- **Real HTTP 402 Handshake:** Clicking any sandbox API first triggers an actual `HTTP 402 Payment Required` invoice response with an `X-Payment-Required` header, then invokes `pay_service()` on the Soroban contract.
 - **On-Chain Enforcement:** Payments within policy transfer Testnet XLM through the native SAC to the sandbox treasury and unlock live data (such as the latest Horizon Testnet ledger snapshot). Overspending attempts are blocked on-chain, recorded in the contract state with a `blocked` event, and linked to Stellar Expert.
-- **Closed Analytics Loop:** Settled sandbox payments feed directly into the **Live Payments (Testnet)** tab under the `Pulra Guard Sandbox` rail.
+- **Live Agents Registry & Closed Analytics Loop:** View all registered agents in a sortable table (`Agent`, `24h Budget Usage`, `Max / Tx`, `Total Spent`, `Paid / Blocked`) with a `You` badge on your active wallet. Settled sandbox payments also feed directly into **Live Payments (Testnet)** under the `Pulra Guard Sandbox` rail.
+
+### Experience & UI
+- **Dark & Light Themes:** Defaults to dark mode with a persistent Sun/Moon theme switcher in the header (`localStorage`), full light/dark surface tokens, and theme-aware Recharts styling.
+- **Shareable URLs:** Syncs the active `tab`, `network`, `range`, and inspected `address` to URL query parameters with browser Back/Forward support and a one-click **Share** button.
+- **Methodology Modal:** Summarizes effect-level parsing and lists every tracked rail for the active network with direct inspector links.
+- **Offline-Safe Fonts & Optimized Assets:** Bundles variable `Geist` and `Geist Mono` `.woff2` fonts via `next/font/local` and optimized logo/favicon images.
 
 ## Live Soroban Deployment (Testnet)
 
@@ -63,36 +73,48 @@ Pulra addresses both sides in one app:
 
 ## Tech Stack
 
-- **Frontend & API:** Next.js 16 (App Router, Turbopack), React, TypeScript, Tailwind CSS, Recharts, Lucide Icons
+- **Frontend & API:** Next.js 16 (App Router, Turbopack), React 19, TypeScript, Tailwind CSS v4, Recharts, Lucide Icons, local `Geist` & `Geist Mono` (`next/font/local`)
 - **Stellar Integration:** `@stellar/stellar-sdk`, Stellar Horizon API (Mainnet & Testnet), Soroban RPC (Testnet), Friendbot
 - **Smart Contract:** Rust (`soroban-sdk` v22), compiled to `wasm32v1-none` with Stellar CLI
+- **Deployment:** Vercel (`vercel.json` sets `maxDuration: 60` for `src/app/api/**/*.ts`)
 
 ## Project Structure
 
 ```text
 contracts/
   pulra-agent-guard/        # Soroban spending-guard contract (Cargo.toml, src/lib.rs)
+public/
+  pulra-logo.jpg            # Optimized brand logo (256x256)
 src/
   app/
+    fonts/                  # Self-hosted Geist & Geist Mono variable .woff2 files
+    icon.jpg                # Optimized app icon / favicon (192x192)
+    globals.css             # Tailwind v4 setup, light/dark tokens, panel utilities
+    layout.tsx              # Local fonts, metadata, flicker-free theme init script
     api/
       payments/             # Horizon multi-rail payment aggregation & caching
       catalog/              # x402 / MPP service catalog endpoint
+      inspect/              # Live account/contract balances & matched payment lookup
       sandbox/
         state/              # Live Soroban contract state & agent balances
         create/             # Testnet keypair generation, Friendbot funding & register_agent()
         pay/                # HTTP 402 probe + pay_service() settlement execution
   components/
-    DashboardShell.tsx      # Main layout, network switcher, tab navigation
-    PaymentsOverview.tsx    # Analytics KPIs, charts, comparison matrix, paginated feed
-    ServiceDirectory.tsx    # Service catalog browser
-    AddressInspector.tsx    # G... and C... address explorer
-    AgentSandbox.tsx        # Interactive HTTP 402 + Soroban guard bench
+    DashboardShell.tsx      # Sticky header, network/theme toggles, URL sync, share button, methodology modal
+    PaymentsOverview.tsx    # Analytics KPIs, theme-aware charts, drill-down, search, sort, CSV export, pagination
+    ServiceDirectory.tsx    # Health summary cards, status/category filters & route cards
+    AddressInspector.tsx    # G... and C... address explorer with validation & counterparty drill-down
+    AgentSandbox.tsx        # 3-step HTTP 402 + Soroban guard bench & sortable agents registry
+    CopyButton.tsx          # Reusable one-click clipboard copy button
   lib/
     registry.ts             # Verified Mainnet & Testnet rail addresses and explorer URLs
     horizon.ts              # Bounded-concurrency Horizon fetcher with 2-minute cache
     parser.ts               # Effect-level debit/credit matching, Smart Account & spam detection
     analytics.ts            # Time-series, cumulative, mean/median, and entity breakdowns
+    catalog.ts              # Service directory fetcher & health classification
     sandbox.ts              # Soroban RPC client for pulra-agent-guard
+    theme.ts                # External dark/light theme store synced with localStorage
+vercel.json                 # Serverless function timeout config (maxDuration: 60)
 ```
 
 ## Run Locally
@@ -106,9 +128,22 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000). No environment variables are required to run against public Horizon and Soroban Testnet endpoints.
 
+### Build & Lint
+
+```bash
+npm run lint
+npm run build
+```
+
 ### Build the Soroban Contract
 
 ```bash
 cd contracts/pulra-agent-guard
 stellar contract build
+```
+
+### Deploy Manually to Vercel (CLI)
+
+```bash
+npx vercel --prod
 ```
