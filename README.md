@@ -4,8 +4,9 @@ Live x402 and MPP agent payment analytics on Stellar, paired with an on-chain So
 
 Standard block explorers cannot separate x402/MPP agent transfers from regular USDC or XLM transfers, and giving autonomous agents unrestricted wallets creates budget risk. Unlike standalone agent registries or basic x402 paywalls, Pulra **measures real agent payment traffic and enforces hard spending limits on-chain** in one closed-loop app.
 
-**Live App:** [https://pulra.vercel.app/](https://pulra.vercel.app/)  
+**Live App:** [pulra.vercel.app/](https://pulra.vercel.app/)  
 **Testnet Guard Contract:** [`CCML3DSGHDUN72V3LTFX57B4KNYZKQQZQNSWFPO6BRL62RSKYW4O3DH2`](https://stellar.expert/explorer/testnet/contract/CCML3DSGHDUN72V3LTFX57B4KNYZKQQZQNSWFPO6BRL62RSKYW4O3DH2)
+**Demo video:** [google dirve](https://drive.google.com/file/d/10_Dkj55X9bLsAAGzIS6M6_fxLu3jk6nc/view)
 
 **Live Payments Dashboard (Mainnet)**
 
